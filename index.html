@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en" class=""><head><script>window.livecodes = window.livecodes || {};</script><title>Untitled Project</title><meta name="title" content="Untitled Project"><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0"><style id="__livecodes_styles__">.container,
+.container button {
+  text-align: center;
+  font: 1em sans-serif;
+}
+.logo {
+  width: 150px;
+}
+</style><script src="https://cdn.jsdelivr.net/npm/brython@3.12.4/brython.min.js"></script><script src="https://cdn.jsdelivr.net/npm/brython@3.12.4/brython_stdlib.js"></script><script src="https://cdn.jsdelivr.net/npm/es-module-shims@1.10.0/dist/es-module-shims.js" async=""></script><script type="importmap">{
+  "imports": {}
+}</script></head><body><div class="container">
+  <h1 id="header">Hello, World!</h1>
+  <img class="logo" alt="logo" src="https://livecodes.io/livecodes/assets/templates/python.svg">
+  <p>You clicked <span id="counter">0</span> times.</p>
+  <button id="counter-button">Click me</button>
+</div>
+<script type="text/python">deriv_bot/
+│
+├─ config.yaml          # API token & trading parameters
+├─ bot.py               # Main entry point
+├─ data.py              # Market‑data fetching helpers
+├─ strategy.py          # AI / ML signal generator
+├─ trade.py             # Wrapper around Deriv API contract calls
+├─ logger.py            # Centralised logging configuration
+└─ requirements.txt    # Python dependencies```
+
+---
+
+## 2️⃣ Configuration (`config.yaml`)  
+
+```yaml
+deriv:
+  api_token: "lNDOJMplFO5ESq7"   # keep secret, load from env if preferred
+  endpoint: "wss://ws.deriv.com/websockets/v3"
+
+trading:
+  symbol: "frxEURUSD"                 # market to trade
+  contract_type: "CALL"               # CALL or PUT
+  stake: 1.0                          # amount per trade
+  ma_short: 5                         # short‑term SMA period
+  ma_long: 20                         # long‑term SMA period
+  max_retries: 3
+  retry_backoff: 2                    # seconds multiplier
+
+import yaml
+from deriv_api import DerivAPI
+from data import MarketData
+from strategy import generate_signal
+from trade import Trader
+from logger import get_logger
+
+log = get_logger("bot")
+
+def load_config():
+    with open("config.yaml") as f:
+        return yaml.safe_load(f)
+
+def main():
+    cfg = load_config()
+    api = DerivAPI(
+        token=cfg["deriv"]["api_token"],
+        endpoint=cfg["deriv"]["endpoint"]
+    )
+    market = MarketData(api, cfg["trading"]["symbol"])
+    trader = Trader(api, cfg["trading"])
+
+    # 1️⃣ Connect & subscribe
+    api.on_open(lambda: log.info("WebSocket opened"))
+    api.on_close(lambda: log.info("WebSocket closed"))
+    market.subscribe_ticks()
+
+    # 2️⃣ Main processing loop
+    while True:
+        # Wait for enough data
+        if len(market.df) < cfg["trading"]["ma_long"]:
+            continue
+
+        signal = generate_signal(
+            market.df,
+            short=cfg["trading"]["ma_short"],
+            long=cfg["trading"]["ma_long"]
+        )
+        if signal:
+            trader.execute(signal)
+
+        # Small pause to avoid busy‑loop (adjust as needed)
+        time.sleep(0.5)
+
+if __name__ == "__main__":
+    main()
+  
+import pandas as pd
+from deriv_api import DerivAPI   # Python bindings ([GitHub repo](https://github.com/deriv-com/python-deriv-api))
+from logger import get_logger
+
+logger = get_logger(__name__)
+
+class MarketData:
+    def __init__(self, api: DerivAPI, symbol: str):
+        self.api = api
+        self.symbol = symbol
+        self.df = pd.DataFrame(columns=["epoch", "price"])
+
+    def subscribe_ticks(self):
+        """Subscribe to live tick stream (ticks endpoint)."""
+        self.api.ticks(self.symbol, callback=self._on_tick)
+
+    def _on_tick(self, tick: dict):
+        """Callback invoked for each tick."""
+        self.df = self.df.append(
+            {"epoch": tick["epoch"], "price": float(tick["quote"])},
+            ignore_index=True,
+        )
+        # keep only needed rows for SMA calculation
+        self.df = self.df.tail(100)
+        logger.info(f"Tick {tick['epoch']}: {tick['quote']}")
+
+import pandas as pd
+from logger import get_logger
+
+logger =_logger(__name__)
+
+def generate_signal(df: pd.DataFrame, short: int, long: int) -> str | None:
+    """
+    Simple moving‑average crossover.
+    Returns "BUY" when short SMA crosses above long SMA,
+            "SELL" when short SMA crosses below long SMA,
+            None otherwise.
+    """
+    if len(df) < long:
+        return None
+
+    df["sma_short"] = df["price"].rolling(window=short).mean()
+    df["sma_long"]  = df["price"].rolling(window=long).mean()
+
+    # Look at the last two rows to detect a crossover
+    prev, cur = df.iloc[-2], df.iloc[-1]
+    if prev["sma_short"] <= prev["sma_long"] and cur["sma_short"] > cur["sma_long"]:
+        logger.info("Signal: BUY (MA crossover up)")
+        return "BUY"
+    if prev["sma_short"] >= prev["sma_long"] and cur["sma_short"] < cur["sma_long"]:
+        logger.info("Signal: SELL (MA crossover down)")
+        return "SELL"
+    return None
+
+import time
+from deriv_api import DerivAPI
+from logger import get_logger
+
+logger = get_logger(__name__)
+
+class Trader:
+    def __init__(self, api: DerivAPI, config: dict):
+        self.api = api
+        self.symbol = config["symbol"]
+        self.contract_type = config["contract_type"]
+        self.stake = config["stake"]
+        self.max_retries = config.get("max_retries", 3)
+        self.backoff = config.get("retry_backoff", 2)
+
+    def _place_contract(self, direction: str):
+        """Buy a CALL/PUT contract via the `contract.buy` endpoint."""
+        proposal = self.api.contract.proposal(
+            {
+                "symbol": self.symbol,
+                "contract_type": direction,
+                "duration": 5,               # seconds; adjust as needed
+                "duration_unit": "seconds",
+                "amount": self.stake,
+                "basis": "stake",
+            }
+        )
+        if not proposal.get("error"):
+            contract_id = proposal["proposal"]["id"]
+            resp = self.api.contract.buy({"contract_id": contract_id})
+            logger.info(f"Placed {direction} contract id={contract_id}")
+            return resp
+        else:
+            logger.error(f"Proposal error: {proposal['error']}")
+            return None
+
+    def execute(self, signal: str):
+        """Public method called after a signal is generated."""
+        direction = self.contract_type if signal == "BUY" else ("PUT" if self.contract_type == "CALL" else "CALL")
+        for attempt in range(1, self.max_retries + 1):
+            try:
+                return self._place_contract(direction)
+            except Exception as e:
+                logger.error(f"Trade attempt {attempt} failed: {e}")
+                if attempt < self.max_retries:
+                    sleep_time = self.backoff ** attempt
+                    logger.info(f"Retrying in {sleep_time}s...")
+                    time.sleep(sleep_time)
+                else:
+                    logger.error("Max retries reached – giving up.")
+import logging
+import sys
+
+def get_logger(name: str = "deriv_bot") -> logging.Logger:
+    logger = logging.getLogger(name)
+    logger.setLevel(logging.INFO)
+
+    fmt = logging.Formatter(
+        "%(asctime)s %(levelname)s %(name)s %(message)s", "%Y-%m-%d %H:%M:%S"
+    )
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(fmt)
+    logger.addHandler(handler)
+    return logger
+</script></body></html>
